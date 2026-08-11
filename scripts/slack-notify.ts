@@ -1,25 +1,62 @@
 import fs from 'fs';
 import path from 'path';
 
-interface TestResult {
+interface PlaywrightTestResult {
   status: string;
-  duration: number;
 }
 
-interface Suite {
+interface PlaywrightTest {
+  results: PlaywrightTestResult[];
+}
+
+interface PlaywrightSpec {
   title: string;
-  specs: { title: string; tests: TestResult[] }[];
-  suites: Suite[];
+  file?: string;
+  tests: PlaywrightTest[];
+}
+
+interface PlaywrightSuite {
+  title: string;
+  file?: string;
+  specs?: PlaywrightSpec[];
+  suites?: PlaywrightSuite[];
 }
 
 interface PlaywrightReport {
-  suites: Suite[];
+  suites: PlaywrightSuite[];
   stats: {
     expected: number;
     unexpected: number;
     skipped: number;
     duration: number;
   };
+}
+
+function collectFailedTests(suites: PlaywrightSuite[]): string[] {
+  const failed: string[] = [];
+
+  for (const suite of suites) {
+    for (const spec of suite.specs || []) {
+      const isFailed = spec.tests.some((test) =>
+        test.results.some((result) =>
+          ['failed', 'timedOut', 'interrupted'].includes(result.status),
+        ),
+      );
+
+      if (isFailed) {
+        const label = spec.file
+          ? spec.file.replace(/^.*tests\/api\//, '').replace(/\.spec\.ts$/, '')
+          : spec.title;
+        failed.push(label);
+      }
+    }
+
+    if (suite.suites?.length) {
+      failed.push(...collectFailedTests(suite.suites));
+    }
+  }
+
+  return failed;
 }
 
 function parseReport(reportPath: string) {
@@ -31,8 +68,15 @@ function parseReport(reportPath: string) {
   const skipped = report.stats.skipped;
   const total = passed + failed + skipped;
   const duration = (report.stats.duration / 1000).toFixed(1);
+  const passRate = total > 0 ? Math.round((passed / total) * 100) : 0;
+  const failedTests = collectFailedTests(report.suites);
 
-  return { passed, failed, skipped, total, duration };
+  return { passed, failed, skipped, total, duration, passRate, failedTests };
+}
+
+function buildProgressBar(passRate: number): string {
+  const filled = Math.round(passRate / 10);
+  return `${'▓'.repeat(filled)}${'░'.repeat(10 - filled)} ${passRate}%`;
 }
 
 async function sendSlackNotification() {
@@ -50,38 +94,77 @@ async function sendSlackNotification() {
     process.exit(1);
   }
 
-  const { passed, failed, skipped, total, duration } = parseReport(reportPath);
+  const { passed, failed, skipped, total, duration, passRate, failedTests } = parseReport(reportPath);
 
-  const status = failed > 0 ? 'FAILED' : 'PASSED';
-  const emoji = failed > 0 ? ':x:' : ':white_check_mark:';
-  const color = failed > 0 ? '#e74c3c' : '#2ecc71';
-
+  const isSuccess = failed === 0;
+  const statusLabel = isSuccess ? 'Passed' : 'Failed';
   const reportLink = process.env.REPORT_LINK || '';
-  const testType = process.env.TEST_TYPE ? ` (${process.env.TEST_TYPE})` : '';
+  const repo = process.env.GITHUB_REPOSITORY || 'pw-api-tests';
+  const branch = process.env.GITHUB_REF_NAME || 'create-api-test';
+
+  const blocks: Record<string, unknown>[] = [
+    {
+      type: 'header',
+      text: { type: 'plain_text', text: `Petstore API Tests — ${statusLabel}`, emoji: true },
+    },
+    {
+      type: 'context',
+      elements: [
+        { type: 'mrkdwn', text: `*${repo}*  ·  branch: \`${branch}\`  ·  ${duration}s` },
+      ],
+    },
+    { type: 'divider' },
+    {
+      type: 'section',
+      fields: [
+        { type: 'mrkdwn', text: `*Total*\n${total}` },
+        { type: 'mrkdwn', text: `*Passed*\n${passed}` },
+        { type: 'mrkdwn', text: `*Failed*\n${failed}` },
+        { type: 'mrkdwn', text: `*Skipped*\n${skipped}` },
+      ],
+    },
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*Pass rate*\n\`${buildProgressBar(passRate)}\`` },
+    },
+  ];
+
+  if (failedTests.length > 0) {
+    blocks.push(
+      { type: 'divider' },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*Failed tests (${failedTests.length})*\n${failedTests.map((t) => `• \`${t}\``).join('\n')}`,
+        },
+      },
+    );
+  }
+
+  if (reportLink) {
+    blocks.push(
+      { type: 'divider' },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'View HTML Report', emoji: true },
+            url: reportLink,
+            style: isSuccess ? 'primary' : 'danger',
+          },
+        ],
+      },
+    );
+  }
 
   const payload = {
+    text: `Petstore API Tests — ${statusLabel} (${passed}/${total} passed)`,
     attachments: [
       {
-        color,
-        blocks: [
-          {
-            type: 'header',
-            text: { type: 'plain_text', text: `${emoji} API Tests${testType} — ${status}` },
-          },
-          {
-            type: 'section',
-            fields: [
-              { type: 'mrkdwn', text: `*Total:* ${total}` },
-              { type: 'mrkdwn', text: `*Duration:* ${duration}s` },
-              { type: 'mrkdwn', text: `*Passed:* ${passed}` },
-              { type: 'mrkdwn', text: `*Failed:* ${failed}` },
-              { type: 'mrkdwn', text: `*Skipped:* ${skipped}` },
-            ],
-          },
-          ...(reportLink
-            ? [{ type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'View Full Report' }, url: reportLink }] }]
-            : []),
-        ],
+        color: isSuccess ? '#2eb886' : '#e01e5a',
+        blocks,
       },
     ],
   };
