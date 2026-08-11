@@ -35,14 +35,6 @@ jobs:
           path: playwright-report/
           retention-days: 14
 
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results
-          path: test-results/
-          retention-days: 7
-
       - name: Send Slack notification
         if: always()
         run: npx tsx scripts/slack-notify.ts
