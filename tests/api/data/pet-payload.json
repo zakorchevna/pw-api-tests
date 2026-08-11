@@ -1,0 +1,8 @@
+{
+  "id": 0,
+  "category": { "id": 1, "name": "dogs" },
+  "name": "doggie",
+  "photoUrls": ["https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/YellowLabradorLooking_new.jpg/1200px-YellowLabradorLooking_new.jpg"],
+  "tags": [{ "id": 1, "name": "tag1" }],
+  "status": "available"
+}
