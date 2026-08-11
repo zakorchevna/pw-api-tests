@@ -2,9 +2,9 @@ name: API Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, create-api-test]
   pull_request:
-    branches: [main]
+    branches: [main, create-api-test]
   workflow_dispatch:
   schedule:
     - cron: '0 4 * * 1-5'
